@@ -2928,9 +2928,7 @@ function renderAssignTab(){
     calendarNote = `<div class="note">⚠ הלוח העברי האוטומטי לא זמין כרגע (למשל אם אין חיבור לאינטרנט) — נא לבחור פרשה ותאריך ידנית. ברוב המקרים זה יעבוד אוטומטית ברגע שהאתר יפעל מחוץ לתצוגה המקדימה כאן.</div>`;
   }
 
-  const yearBadgeText = yearSchedule.isLeapYear
-    ? `שנה מעוברת${yearSchedule.hebYear ? ` (${yearSchedule.hebYear})` : ''} — הפרשות נקראות בנפרד`
-    : `שנה פשוטה${yearSchedule.hebYear ? ` (${yearSchedule.hebYear})` : ''} — פרשות מחוברות מותאמות אוטומטית`;
+  const yearBadgeText = yearSchedule.isLeapYear ? 'שנה מעוברת' : 'שנה פשוטה';
 
   // Ensure if an open draft has a parasha from `otherList`, it is still selectable
   const optionsList = activeParashaNames.has(effectiveParasha)
