@@ -862,6 +862,17 @@ function tribeInlineText(person){
   if(t==='levi') return '🏺 לוי';
   return '';
 }
+function getTargetParashaForAbsence(){
+  if(STATE.current && STATE.current.parasha) return STATE.current.parasha;
+  if(STATE.pendingParasha) return STATE.pendingParasha;
+  if(STATE.suggestedParasha && STATE.suggestedParasha.name) return STATE.suggestedParasha.name;
+  return PARASHOT_DEFAULT_TOTALS[0][0];
+}
+function isAbsentForParasha(person, parashaName){
+  if(!person || person.isGuest || person.isDeleted) return false;
+  const target = parashaName || getTargetParashaForAbsence();
+  return !!(person.absentParasha && target && person.absentParasha === target);
+}
 function canPersonTakeAliyahSlot(person, aliyahNum, assignObj){
   if(!person || person.isGuest || person.isDeleted) return true;
   const num = parseInt(aliyahNum, 10);
@@ -1732,6 +1743,9 @@ function explainQueuePerson(person, weekEntry, split, statsMap){
     }
   }
   const meStats = statsMap[person.id] || {total:0, lastEntry:null};
+  if(isAbsentForParasha(person, weekEntry.parasha)){
+    return {selected:false, reason:`סומן כנעדר השבת בלבד (פרשת ${weekEntry.parasha}) — יחזור אוטומטית לסבב בשבת הבאה.`};
+  }
   // iron rule: reading within the last week makes someone entirely invisible to the algorithm
   // this week (see runAssignment) - check this BEFORE the normal fit-based reasoning below, or
   // it would wrongly claim someone else was merely "earlier in the fairness queue" when the real
@@ -1868,10 +1882,10 @@ function runAssignment(parashaName, date, locks){
   // filtered out of both pools before anything else runs. Locked people (explicit manual
   // overrides, e.g. a bar mitzvah) are a deliberate exception to everything, recency included.
   const cmpForParasha = (a,b) => fairnessCompare(a, b, parashaName);
-  const strongPool = STATE.congregants.filter(c=>c.unrestricted && !c.paused && !lockedCongIds.has(c.id) && !isRecencyBlocked(getCongStats(c.id), parashaName, date)).sort(cmpForParasha);
-  const normalPool = STATE.congregants.filter(c=>!c.unrestricted && !c.paused && !lockedCongIds.has(c.id) && !isRecencyBlocked(getCongStats(c.id), parashaName, date)).sort(cmpForParasha);
+  const strongPool = STATE.congregants.filter(c=>c.unrestricted && !c.paused && !isAbsentForParasha(c, parashaName) && !lockedCongIds.has(c.id) && !isRecencyBlocked(getCongStats(c.id), parashaName, date)).sort(cmpForParasha);
+  const normalPool = STATE.congregants.filter(c=>!c.unrestricted && !c.paused && !isAbsentForParasha(c, parashaName) && !lockedCongIds.has(c.id) && !isRecencyBlocked(getCongStats(c.id), parashaName, date)).sort(cmpForParasha);
   const recentlyExcluded = STATE.congregants
-    .filter(c=>!c.paused && !lockedCongIds.has(c.id) && isRecencyBlocked(getCongStats(c.id), parashaName, date))
+    .filter(c=>!c.paused && !isAbsentForParasha(c, parashaName) && !lockedCongIds.has(c.id) && isRecencyBlocked(getCongStats(c.id), parashaName, date))
     .map(c=>c.id);
   const usedNormal = new Set();
   const usedStrong = new Set();
@@ -1891,7 +1905,7 @@ function runAssignment(parashaName, date, locks){
   //    - If NO ("נתפרדה החבילה"): do NOT reserve Aliyah #2 for a Levi, and forbid placing a Levi
   //      on Aliyah #2 after a Yisrael (handled via `canPersonTakeAliyahSlot`).
   const allEligiblePool = STATE.congregants
-    .filter(c=>!c.paused && !lockedCongIds.has(c.id) && !isRecencyBlocked(getCongStats(c.id), parashaName, date))
+    .filter(c=>!c.paused && !isAbsentForParasha(c, parashaName) && !lockedCongIds.has(c.id) && !isRecencyBlocked(getCongStats(c.id), parashaName, date))
     .sort(cmpForParasha);
   const usedAny = new Set();
   const markUsed = (p, recentGap) => {
@@ -2211,7 +2225,7 @@ function suggestReplacementForAliyah(aliyahNum){
   );
   const statsMap = buildStatsMap();
   const eligible = STATE.congregants
-    .filter(c => !c.paused && !usedIds.has(c.id) && !isRecencyBlocked(statsMap[c.id], parashaName))
+    .filter(c => !c.paused && !isAbsentForParasha(c, parashaName) && !usedIds.has(c.id) && !isRecencyBlocked(statsMap[c.id], parashaName))
     .sort((a,b) => fairnessCompareStable(a, b, statsMap, parashaName));
 
   function pickFrom(ignoreSkip){
@@ -2716,6 +2730,7 @@ function buildSmartSelectOptions(parashaName, pesukim, aliyahIdx, assignedId, as
     const heldElsewhere = assignedAliyahOf[c.id] && assignedAliyahOf[c.id].some(k=>k!==aliyahIdx);
     const isIronBlocked = isRecencyBlocked(st, parashaName);
     const isRecentWarn = isRecencyWarning(st, parashaName);
+    const isAbsentWeek = isAbsentForParasha(c, parashaName);
     const isFit = fits(c, pesukim);
     const tribeAllowed = assignObj ? canPersonTakeAliyahSlot(c, aliyahIdx, assignObj) : true;
     const tribeTxt = tribeInlineText(c);
@@ -2725,6 +2740,7 @@ function buildSmartSelectOptions(parashaName, pesukim, aliyahIdx, assignedId, as
     let statusSuffix = '';
     if(heldElsewhere) statusSuffix = ' — משובץ לעלייה אחרת';
     else if(c.paused) statusSuffix = ' — מושהה';
+    else if(isAbsentWeek) statusSuffix = ' — 🏖️ נעדר השבת';
     else if(isIronBlocked) statusSuffix = ` — קרא בפרשת ${st.lastEntry.parasha} (שבוע שעבר)`;
     else if(!tribeAllowed){
       statusSuffix = getPersonTribe(c)==='kohen'
@@ -2737,7 +2753,7 @@ function buildSmartSelectOptions(parashaName, pesukim, aliyahIdx, assignedId, as
     const cleanStatus = statusSuffix.replace(/^\s*—\s*/, '');
     const optHtml = `<option value="${c.id}" data-name="${escHtml(c.name)}" data-meta="${escHtml(capText + ' · ' + totalText)}" data-status="${escHtml(cleanStatus)}" ${assignedId===c.id?'selected':''} ${heldElsewhere?'disabled':''}>${escHtml(c.name)} (${capText} · ${totalText})${statusSuffix}</option>`;
 
-    if(heldElsewhere || c.paused || isIronBlocked || !tribeAllowed){
+    if(heldElsewhere || c.paused || isAbsentWeek || isIronBlocked || !tribeAllowed){
       blocked.push(optHtml);
     } else if(c.unrestricted){
       if(isRecentWarn) recentFit.push(optHtml);
@@ -2838,6 +2854,7 @@ function buildWeekPanels(parashaName, assignObj, reasons, recencyWarnings, opts)
         ${isGuest ? `<input type="text" data-guestname="${i}" placeholder="שם האורח" value="${escHtml(guestName)}" style="margin-top:6px;font-size:13px;padding:6px 8px;">` : ''}
         ${(!isLockMode && (allowSuggest || (person && !isGuest))) ? `<div class="panel-actions-row">
           ${allowSuggest ? `<button type="button" class="btn btn-outline btn-sm btn-suggest" data-suggest="${i}" title="הצע מתפלל מתאים אחר לפי תור ההוגנות">${assignedId ? '🔄 החלף באחר' : '✨ הצע מתפלל'}</button>` : ''}
+          ${(allowSuggest && person && !isGuest && !person.isDeleted) ? `<button type="button" class="btn btn-outline btn-sm" data-markabsent="${person.id}" data-absent-aliyah="${i}" title="סמן מתפלל זה כנעדר השבת בלבד (יחזור אוטומטית בשבת הבאה) והחלף אותו במתפלל הבא בתור">🏖️ נעדר השבת</button>` : ''}
           ${(person && !isGuest) ? (()=>{
             const link = whatsappLinkForPerson(person, parashaName, ALIYAH_NAMES[i-1]);
             return link
@@ -2987,10 +3004,18 @@ function renderAssignTab(){
     const filled = countFilled(STATE.current.assign);
     const c2 = el(`<div class="card"></div>`);
     const recentNames = (STATE.current.recentlyExcluded||[]).map(id=>{ const p = STATE.congregants.find(c=>c.id===id); return p ? p.name : null; }).filter(Boolean);
+    const absentThisWeekList = STATE.congregants.filter(c=>!c.paused && isAbsentForParasha(c, STATE.current.parasha));
+    const absentBannerHtml = absentThisWeekList.length ? `
+      <div class="note" style="background:#FAF3E3;border:1px solid var(--line);padding:8px 12px;border-radius:10px;color:var(--ink);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span>🏖️ <b>נעדרים השבת בלבד</b> (יחזרו אוטומטית בשבת הבאה):</span>
+        ${absentThisWeekList.map(c=>`<button type="button" class="pill pill-gold" data-unabsent="${c.id}" style="cursor:pointer;border:1px solid var(--gold);" title="לחץ להחזרת המתפלל לשבת זו">${escHtml(c.name)} ✕</button>`).join('')}
+      </div>
+    ` : '';
     c2.innerHTML = `<h2>שיבוץ עליות — ${STATE.current.parasha} <span class="mini">${formatDate(STATE.current.date)}</span></h2>
       <div class="progress-bar"><div class="fill" style="width:${Math.round(filled/7*100)}%;"></div></div>
       <div class="progress-label">${filled}/7 עליות שובצו</div>
       ${recentNames.length ? `<div class="note" style="color:var(--warn);">⏱ לא נשקלו השבוע (קראו לפני שבוע או פחות - כלל ברזל): ${recentNames.join(', ')}.</div>` : ''}
+      ${absentBannerHtml}
       <div class="week-strip">${panels}</div>
       <div style="margin-top:18px;display:flex;gap:10px;flex-wrap:wrap;">
         <div><button class="btn btn-ink" id="confirmBtn">✓ אשר שיבוץ ועדכן היסטוריה</button></div>
@@ -3017,6 +3042,29 @@ function renderAssignTab(){
         btn.onclick = ()=>{
           const num = parseInt(btn.dataset.suggest, 10);
           suggestReplacementForAliyah(num);
+        };
+      });
+      c2.querySelectorAll('button[data-markabsent]').forEach(btn=>{
+        btn.onclick = ()=>{
+          const pid = btn.getAttribute('data-markabsent');
+          const aliyahNum = parseInt(btn.getAttribute('data-absent-aliyah'), 10);
+          const p = STATE.congregants.find(c=>c.id===pid);
+          if(p && STATE.current){
+            p.absentParasha = STATE.current.parasha;
+            saveCongregants();
+            suggestReplacementForAliyah(aliyahNum);
+          }
+        };
+      });
+      c2.querySelectorAll('button[data-unabsent]').forEach(btn=>{
+        btn.onclick = ()=>{
+          const pid = btn.getAttribute('data-unabsent');
+          const p = STATE.congregants.find(c=>c.id===pid);
+          if(p){
+            delete p.absentParasha;
+            saveCongregants();
+            render();
+          }
         };
       });
       c2.querySelectorAll('a[data-wasend]').forEach(a=>{
@@ -3261,9 +3309,11 @@ function renderPeopleTab(){
     rowsWithStats.sort((a,b)=>a.c.name.localeCompare(b.c.name,'he'));
   }
 
+  const targetAbsenceParasha = getTargetParashaForAbsence();
   const query = (STATE.peopleSearch||'').trim();
   let filtered = query ? rowsWithStats.filter(r=>r.c.name.includes(query)) : rowsWithStats;
   if(STATE.peopleFilter==='paused') filtered = filtered.filter(r=>r.c.paused);
+  else if(STATE.peopleFilter==='absent') filtered = filtered.filter(r=>isAbsentForParasha(r.c, targetAbsenceParasha));
   else if(STATE.peopleFilter==='strong') filtered = filtered.filter(r=>r.c.unrestricted);
   else if(STATE.peopleFilter==='kohen') filtered = filtered.filter(r=>getPersonTribe(r.c)==='kohen');
   else if(STATE.peopleFilter==='levi') filtered = filtered.filter(r=>getPersonTribe(r.c)==='levi');
@@ -3273,6 +3323,7 @@ function renderPeopleTab(){
 
   const kohenCount = STATE.congregants.filter(c=>!c.paused && getPersonTribe(c)==='kohen').length;
   const leviCount = STATE.congregants.filter(c=>!c.paused && getPersonTribe(c)==='levi').length;
+  const absentWeekCount = STATE.congregants.filter(c=>!c.paused && isAbsentForParasha(c, targetAbsenceParasha)).length;
 
   card.innerHTML = `
     <h2>מתפללים</h2>
@@ -3305,6 +3356,7 @@ function renderPeopleTab(){
         ${filterChip('kohen',`🖐️ כהנים (${kohenCount})`)}
         ${filterChip('levi',`🏺 לויים (${leviCount})`)}
         ${filterChip('strong','קוראים חזקים בלבד')}
+        ${filterChip('absent',`🏖️ נעדרים השבת (${absentWeekCount})`)}
         ${filterChip('paused','מושהים בלבד')}
       </div>
     </div>
@@ -3316,14 +3368,16 @@ function renderPeopleTab(){
         const trb = getPersonTribe(c);
         const trbBtnLabel = trb==='kohen' ? '🖐️ כהן' : trb==='levi' ? '🏺 לוי' : 'ישראל';
         const trbBtnCls = trb==='kohen' ? 'pill-kohen' : trb==='levi' ? 'pill-levi' : 'pill-muted';
+        const isAbs = isAbsentForParasha(c, targetAbsenceParasha);
         return `
-        <tr style="${c.paused?'opacity:0.55;':''}">
-          <td class="name-cell">${escHtml(c.name)}${tribeBadgeHtml(c)}${c.paused?` <span class="pill pill-warn">מושהה</span>`:''}${c.phone?` <span class="mini" title="טלפון שמור: ${escHtml(c.phone)}">📱</span>`:''}</td>
+        <tr style="${(c.paused||isAbs)?'opacity:0.6;':''}">
+          <td class="name-cell">${escHtml(c.name)}${tribeBadgeHtml(c)}${c.paused?` <span class="pill pill-warn">מושהה</span>`:''}${isAbs?` <span class="pill pill-gold">🏖️ נעדר השבת</span>`:''}${c.phone?` <span class="mini" title="טלפון שמור: ${escHtml(c.phone)}">📱</span>`:''}</td>
           <td><button type="button" class="pill ${trbBtnCls}" data-tribe-cycle="${c.id}" title="לחץ להחלפה בין ישראל / כהן / לוי" style="cursor:pointer;border:1px solid var(--line);font-family:inherit;">${trbBtnLabel} ⟳</button></td>
           <td>${c.unrestricted ? `<span class="pill pill-good">קורא חזק</span>` : `<span class="pill pill-gold">עד ${c.level}</span>`}</td>
           <td><span class="pill pill-muted">${stats.total}</span>${imbalanceFlagFor(c, stats, avgNormal, normalTotals.length)}</td>
           <td class="mini">${lastReadCellFor(c, stats)}</td>
           <td class="actions-cell">
+            <button class="btn ${isAbs?'btn-ink':'btn-outline'} btn-sm" data-absent-week="${c.id}" title="סימון נעדר לפרשת ${escHtml(targetAbsenceParasha)} בלבד (חוזר אוטומטית בשבת הבאה)">${isAbs?'🏖️ החזר לשבת':'🏖️ נעדר השבת'}</button>
             <button class="btn btn-outline btn-sm" data-history="${c.id}">היסטוריה</button>
             <button class="btn btn-outline btn-sm" data-pause="${c.id}">${c.paused?'הפעל מחדש':'השהה'}</button>
             <button class="btn btn-outline btn-sm" data-edit="${c.id}">עריכה</button>
@@ -3337,14 +3391,16 @@ function renderPeopleTab(){
       ${filtered.map(({c, stats})=>{
         const trb = getPersonTribe(c);
         const trbBtnLabel = trb==='kohen' ? '🖐️ כהן' : trb==='levi' ? '🏺 לוי' : 'ישראל';
+        const isAbs = isAbsentForParasha(c, targetAbsenceParasha);
         return `
-        <div class="person-card ${c.paused?'paused':''}">
+        <div class="person-card ${(c.paused||isAbs)?'paused':''}">
           <div class="pc-top">
-            <div class="pc-name">${escHtml(c.name)}${tribeBadgeHtml(c)}${c.paused?` <span class="pill pill-warn">מושהה</span>`:''}${c.phone?` <span class="mini" title="טלפון שמור: ${escHtml(c.phone)}">📱</span>`:''}</div>
+            <div class="pc-name">${escHtml(c.name)}${tribeBadgeHtml(c)}${c.paused?` <span class="pill pill-warn">מושהה</span>`:''}${isAbs?` <span class="pill pill-gold">🏖️ נעדר השבת</span>`:''}${c.phone?` <span class="mini" title="טלפון שמור: ${escHtml(c.phone)}">📱</span>`:''}</div>
             ${c.unrestricted ? `<span class="pill pill-good">קורא חזק</span>` : `<span class="pill pill-gold">עד ${c.level}</span>`}
           </div>
           <div class="pc-stats"><span class="pill pill-muted">${stats.total} עליות</span>${imbalanceFlagFor(c, stats, avgNormal, normalTotals.length)}<br>${lastReadCellFor(c, stats)}</div>
           <div class="pc-actions">
+            <div><button class="btn ${isAbs?'btn-ink':'btn-outline'} btn-sm" data-absent-week="${c.id}">${isAbs?'🏖️ החזר לשבת':'🏖️ נעדר השבת'}</button></div>
             <div><button class="btn btn-outline btn-sm" data-tribe-cycle="${c.id}">${trbBtnLabel} ⟳</button></div>
             <div><button class="btn btn-outline btn-sm" data-history="${c.id}">היסטוריה</button></div>
             <div><button class="btn btn-outline btn-sm" data-pause="${c.id}">${c.paused?'הפעל מחדש':'השהה'}</button></div>
@@ -3406,6 +3462,15 @@ function renderPeopleTab(){
       if(p){
         const cur = getPersonTribe(p);
         p.tribe = cur==='israel' ? 'kohen' : cur==='kohen' ? 'levi' : 'israel';
+        saveCongregants();
+        render();
+      }
+    });
+    wrap.querySelectorAll('[data-absent-week]').forEach(b=> b.onclick = ()=>{
+      const p = STATE.congregants.find(c=>c.id===b.dataset.absentWeek);
+      if(p){
+        if(isAbsentForParasha(p, targetAbsenceParasha)) delete p.absentParasha;
+        else p.absentParasha = targetAbsenceParasha;
         saveCongregants();
         render();
       }
@@ -4913,7 +4978,16 @@ function renderAuthModal(isFullPageGate){
       }
       const remoteData = snap.data();
       const shulName = remoteData.synagogueName || 'בית כנסת';
-      await applyShulSnapshotToState(remoteData);
+      if(code === 'NETZACH'){
+        const { merged, didEnrich } = mergeLocalIntoRemoteOnFirstConnect(remoteData);
+        hasPerformedInitialCloudMerge = true;
+        await applyShulSnapshotToState(merged);
+        if(didEnrich){
+          await fbModules.setDoc(shulRef, buildCurrentShulPayload(), { merge: true });
+        }
+      } else {
+        await applyShulSnapshotToState(remoteData);
+      }
       await fbModules.setDoc(fbModules.doc(fbDb, 'users', gUser.uid), {
         email: gUser.email || '',
         displayName: gUser.displayName || 'משתמש',
