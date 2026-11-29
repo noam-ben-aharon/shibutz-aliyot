@@ -2610,7 +2610,7 @@ function render(){
               <button type="button" class="cloud-status-pill" id="openAuthModalBtn">🔐 התחברות / הרשמה</button>
             `}
             <button type="button" class="cloud-status-pill" id="toggleLangBtn" title="החלף שפה / Switch Language">🌐 ${STATE.lang==='en' ? 'עברית' : 'English'}</button>
-            ${typeof deferredInstallPrompt !== 'undefined' && deferredInstallPrompt ? `<button type="button" class="install-app-btn" id="installPwaBtn">📲 התקן כאפליקציה</button>` : ''}
+            ${!(typeof window !== 'undefined' && ((window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || (window.navigator && window.navigator.standalone))) ? `<button type="button" class="install-app-btn" id="installPwaBtn">📲 התקן כאפליקציה</button>` : ''}
           </div>
         </div>
       </div>
@@ -2629,11 +2629,23 @@ function render(){
   const installBtn = document.getElementById('installPwaBtn');
   if(installBtn){
     installBtn.onclick = async ()=>{
-      if(!deferredInstallPrompt) return;
-      deferredInstallPrompt.prompt();
-      try{ await deferredInstallPrompt.userChoice; }catch(e){}
-      deferredInstallPrompt = null;
-      render();
+      if(typeof deferredInstallPrompt !== 'undefined' && deferredInstallPrompt){
+        deferredInstallPrompt.prompt();
+        try{ await deferredInstallPrompt.userChoice; }catch(e){}
+        deferredInstallPrompt = null;
+        render();
+        return;
+      }
+      notice(
+        `<b>📲 התקנת האפליקציה למסך הבית (אנדרואיד ואייפון):</b><br><br>` +
+        `🍎 <b>באייפון (Safari):</b><br>` +
+        `1. לחץ על כפתור ה<b>שיתוף</b> בתחתית המסך (הריבוע עם החץ למעלה ⬆️).<br>` +
+        `2. גלול מעט למטה ובחר <b>"הוסף למסך הבית" (Add to Home Screen)</b>.<br>` +
+        `3. לחץ <b>"הוסף" (Add)</b> בפינה העליונה.<br><br>` +
+        `🤖 <b>באנדרואיד (Chrome):</b><br>` +
+        `1. לחץ על שלוש הנקודות (<b>⋮</b>) בפינה העליונה של הדפדפן.<br>` +
+        `2. בחר <b>"התקנת אפליקציה"</b> או <b>"הוספה למסך הבית"</b>.`
+      );
     };
   }
   const openAuthBtn = document.getElementById('openAuthModalBtn');
