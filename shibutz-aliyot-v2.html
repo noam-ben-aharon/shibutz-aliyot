@@ -861,14 +861,14 @@ function getPersonTribe(person){
 }
 function tribeBadgeHtml(person){
   const t = getPersonTribe(person);
-  if(t==='kohen') return ` <span class="pill pill-kohen" title="כהן — עולה ראשון">🖐️ כהן</span>`;
-  if(t==='levi') return ` <span class="pill pill-levi" title="לוי — עולה שני (כשיש כהן)">🏺 לוי</span>`;
+  if(t==='kohen') return ` <span class="pill pill-kohen" title="כהן — עולה ראשון">כהן</span>`;
+  if(t==='levi') return ` <span class="pill pill-levi" title="לוי — עולה שני (כשיש כהן)">לוי</span>`;
   return '';
 }
 function tribeInlineText(person){
   const t = getPersonTribe(person);
-  if(t==='kohen') return '🖐️ כהן';
-  if(t==='levi') return '🏺 לוי';
+  if(t==='kohen') return 'כהן';
+  if(t==='levi') return 'לוי';
   return '';
 }
 function getTargetParashaForAbsence(){
@@ -3461,7 +3461,7 @@ function renderPeopleTab(){
       <input type="file" id="importCsvFileInput" accept=".csv,text/csv" style="display:none;">
     </div>
     <div class="note">מומלץ לייצא גיבוי מדי פעם — כל המידע (מתפללים, היסטוריה, פרשות מותאמות) נשמר רק בדפדפן הזה, ועלול ללכת לאיבוד אם ינוקו נתוני הדפדפן או יוחלף המכשיר.</div>
-    <div class="note">🖐️ <b>כהן / לוי:</b> ניתן לסמן כל מתפלל ככהן או לוי בלחיצה על כפתור השבט ליד שמו (או בחלון "עריכה"). כשיש כהן פעיל הוא ישובץ אוטומטית לעליית <b>ראשון</b> ולוי לעליית <b>שני</b>. כשאין כהן ("נתפרדה החבילה", שו"ע או"ח קל"ה ו') — המערכת מוודאת שלוי לא ישובץ לעליית שני אחרי ישראל.</div>
+    <div class="note"><b>כהן / לוי:</b> ניתן לסמן כל מתפלל ככהן או לוי בלחיצה על כפתור השבט ליד שמו (או בחלון "עריכה"). כשיש כהן פעיל הוא ישובץ אוטומטית לעליית <b>ראשון</b> ולוי לעליית <b>שני</b>. כשאין כהן ("נתפרדה החבילה", שו"ע או"ח קל"ה ו') — המערכת מוודאת שלוי לא ישובץ לעליית שני אחרי ישראל.</div>
     ${spreadHtml}
     <div class="row-flex" style="margin-top:14px;">
       <div><label>חיפוש</label><input type="text" id="peopleSearchInput" placeholder="חיפוש לפי שם" value="${escHtml(query)}"></div>
@@ -3477,8 +3477,8 @@ function renderPeopleTab(){
       <label style="margin:0;">סינון:</label>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         ${filterChip('all','הכל')}
-        ${filterChip('kohen',`🖐️ כהנים (${kohenCount})`)}
-        ${filterChip('levi',`🏺 לויים (${leviCount})`)}
+        ${filterChip('kohen',`כהנים (${kohenCount})`)}
+        ${filterChip('levi',`לויים (${leviCount})`)}
         ${filterChip('strong','קוראים חזקים בלבד')}
         ${filterChip('absent',`🏖️ נעדרים השבת (${absentWeekCount})`)}
         ${filterChip('paused','מושהים בלבד')}
@@ -3490,7 +3490,7 @@ function renderPeopleTab(){
       <tr><th>שם</th><th>שם האב</th><th>שבט / מעמד</th><th>טווח פסוקים מקסימלי</th><th>סה"כ עליות</th><th>עלייה אחרונה</th><th></th></tr>
       ${filtered.map(({c, stats})=>{
         const trb = getPersonTribe(c);
-        const trbBtnLabel = trb==='kohen' ? '🖐️ כהן' : trb==='levi' ? '🏺 לוי' : 'ישראל';
+        const trbBtnLabel = trb==='kohen' ? 'כהן' : trb==='levi' ? 'לוי' : 'ישראל';
         const trbBtnCls = trb==='kohen' ? 'pill-kohen' : trb==='levi' ? 'pill-levi' : 'pill-muted';
         const isAbs = isAbsentForParasha(c, targetAbsenceParasha);
         return `
@@ -3515,7 +3515,7 @@ function renderPeopleTab(){
     <div class="person-card-list">
       ${filtered.map(({c, stats})=>{
         const trb = getPersonTribe(c);
-        const trbBtnLabel = trb==='kohen' ? '🖐️ כהן' : trb==='levi' ? '🏺 לוי' : 'ישראל';
+        const trbBtnLabel = trb==='kohen' ? 'כהן' : trb==='levi' ? 'לוי' : 'ישראל';
         const isAbs = isAbsentForParasha(c, targetAbsenceParasha);
         return `
         <div class="person-card ${(c.paused||isAbs)?'paused':''}">
@@ -3634,8 +3634,8 @@ function renderCongregantModal(){
         <input type="hidden" id="f-tribe" value="${currentTribe}">
         <div class="tribe-selector" id="tribeSelectorGroup">
           <button type="button" class="tribe-option ${currentTribe==='israel'?'active':''}" data-tribe-val="israel">ישראל</button>
-          <button type="button" class="tribe-option ${currentTribe==='kohen'?'active':''}" data-tribe-val="kohen">🖐️ כהן</button>
-          <button type="button" class="tribe-option ${currentTribe==='levi'?'active':''}" data-tribe-val="levi">🏺 לוי</button>
+          <button type="button" class="tribe-option ${currentTribe==='kohen'?'active':''}" data-tribe-val="kohen">כהן</button>
+          <button type="button" class="tribe-option ${currentTribe==='levi'?'active':''}" data-tribe-val="levi">לוי</button>
         </div>
         <div class="note">כהן משובץ אוטומטית לעליית ראשון, ולוי לעליית שני (רק כשיש כהן בראשון; כשאין כהן — "נתפרדה החבילה" ולוי לא ישובץ לשני אחרי ישראל).</div>
       </div>
@@ -5795,11 +5795,11 @@ const EXACT_EN_MAP = {
   "מושהה": "Paused",
   "טרם עלה": "Never Called",
   "ישראל": "Yisrael",
-  "🖐️ כהן": "🖐️ Kohen",
-  "🏺 לוי": "🏺 Levi",
+  "כהן": "Kohen",
+  "לוי": "Levi",
   "ישראל ⟳": "Yisrael ⟳",
-  "🖐️ כהן ⟳": "🖐️ Kohen ⟳",
-  "🏺 לוי ⟳": "🏺 Levi ⟳",
+  "כהן ⟳": "Kohen ⟳",
+  "לוי ⟳": "Levi ⟳",
   "הוספת מתפלל": "Add Congregant",
   "עריכת מתפלל": "Edit Congregant",
   "שם מלא": "Full Name",
@@ -5918,10 +5918,8 @@ function translateSubstringInText(str){
        .replace(/עולה שביעי/g, '7th Aliyah (Shvii)')
        .replace(/\(כהן\)/g, '(Kohen)')
        .replace(/\(לוי\)/g, '(Levi)')
-       .replace(/🖐️ כהנים \((\d+)\)/g, '🖐️ Kohanim ($1)')
-       .replace(/🏺 לויים \((\d+)\)/g, '🏺 Leviim ($1)')
-       .replace(/🖐️ כהן/g, '🖐️ Kohen')
-       .replace(/🏺 לוי/g, '🏺 Levi')
+       .replace(/כהנים \((\d+)\)/g, 'Kohanim ($1)')
+       .replace(/לויים \((\d+)\)/g, 'Leviim ($1)')
        .replace(/קורא חזק/g, 'Strong Reader')
        .replace(/עד (\d+) פס'/g, 'Up to $1 v.')
        .replace(/עד (\d+)/g, 'Up to $1')
