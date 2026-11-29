@@ -1,4 +1,4 @@
-const CACHE_NAME = 'shibutz-aliyot-v11';
+const CACHE_NAME = 'shibutz-aliyot-v12';
 const ASSETS = ['./', './index.html', './manifest.json'];
 
 self.addEventListener('install', (event) => {
