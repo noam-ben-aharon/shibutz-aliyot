@@ -598,6 +598,15 @@ details.parashot-details[open] > summary{margin-bottom:10px; border-bottom:1px s
   box-shadow:0 2px 8px rgba(29,39,66,0.06);
 }
 .btn-google:hover{background:#FAF6EE; border-color:var(--gold); transform:translateY(-1px); box-shadow:0 4px 12px rgba(29,39,66,0.1);}
+.btn-biometric{
+  width:100%; display:flex; align-items:center; justify-content:center; gap:10px;
+  padding:12px 16px; border-radius:12px; border:1.5px solid var(--gold);
+  background:linear-gradient(135deg, #1E2B48, #151E34); color:#FBF6E9;
+  font-family:'Assistant',sans-serif; font-size:15px; font-weight:800;
+  cursor:pointer; transition:all .16s ease; margin-bottom:10px;
+  box-shadow:0 4px 12px rgba(29,39,66,0.16);
+}
+.btn-biometric:hover{transform:translateY(-1px); box-shadow:0 6px 16px rgba(29,39,66,0.24); border-color:#E5C178;}
 .auth-divider{
   display:flex; align-items:center; gap:12px; margin:16px 0;
   color:var(--ink-soft); font-size:12px; font-weight:700;
@@ -2478,6 +2487,9 @@ function render(){
               <button type="button" class="cloud-status-pill ${STATE.cloudSyncStatus==='online'?'online':STATE.cloudSyncStatus==='syncing'?'syncing':''}" id="openShareModalBtn" title="לחץ לצפייה בקוד השיתוף">
                 ${STATE.cloudSyncStatus==='online' ? '🟢 ענן מסונכרן' : STATE.cloudSyncStatus==='syncing' ? '🔄 מסנכרן...' : '👤 מחובר'} · ${escHtml(STATE.authUser.displayName || STATE.authUser.email)}
               </button>
+              <button type="button" class="cloud-status-pill ${typeof hasBiometricRegisteredOnDevice==='function' && hasBiometricRegisteredOnDevice() ? 'online' : ''}" id="setupBiometricBtn" title="הפעל כניסה מהירה עם טביעת אצבע או זיהוי פנים במכשיר זה">
+                ${typeof hasBiometricRegisteredOnDevice==='function' && hasBiometricRegisteredOnDevice() ? '🫆 ביומטרי פעיל ✓' : '🫆 הפעל טביעת אצבע / זיהוי פנים'}
+              </button>
               <button type="button" class="cloud-status-pill" id="openCoGabbaiBtn">🤝 שיתוף חשבון</button>
               <button type="button" class="cloud-status-pill" id="logoutBtn">התנתק</button>
             ` : `
@@ -2516,6 +2528,8 @@ function render(){
   if(openShareBtn) openShareBtn.onclick = ()=>{ STATE.shareModal = true; render(); };
   const openCoGabbaiBtn = document.getElementById('openCoGabbaiBtn');
   if(openCoGabbaiBtn) openCoGabbaiBtn.onclick = ()=>{ STATE.shareModal = true; render(); };
+  const setupBioBtn = document.getElementById('setupBiometricBtn');
+  if(setupBioBtn) setupBioBtn.onclick = ()=>{ if(typeof registerBiometricOnDevice === 'function') registerBiometricOnDevice(); };
   const logoutBtn = document.getElementById('logoutBtn');
   if(logoutBtn) logoutBtn.onclick = ()=>{ if(typeof handleLogout === 'function') handleLogout(); };
 
@@ -4635,6 +4649,125 @@ async function initCloudSyncIfConfigured(){
   });
 }
 
+// ---------- WebAuthn Biometric Login (Fingerprint / Face ID / Touch ID) ----------
+function uint8ArrayToBase64(bytes){
+  let binary = '';
+  for(let i=0;i<bytes.length;i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+function base64ToUint8Array(b64){
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for(let i=0;i<binary.length;i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+function getStoredBiometricProfile(){
+  try{
+    const raw = localStorage.getItem(LS_PREFIX + 'biometricProfile');
+    if(!raw) return null;
+    const parsed = JSON.parse(raw);
+    return (parsed && parsed.credId && parsed.authUser) ? parsed : null;
+  }catch(e){ return null; }
+}
+function hasBiometricRegisteredOnDevice(){
+  const prof = getStoredBiometricProfile();
+  if(!prof) return false;
+  if(STATE.authUser && prof.authUser && prof.authUser.uid !== STATE.authUser.uid) return false;
+  return true;
+}
+async function registerBiometricOnDevice(){
+  if(!STATE.authUser){
+    notice('יש להתחבר לחשבון תחילה כדי להפעיל כניסה בטביעת אצבע או זיהוי פנים.');
+    return;
+  }
+  if(typeof window === 'undefined' || !window.PublicKeyCredential || !navigator.credentials){
+    notice('הדפדפן או המכשיר הנוכחי אינם תומכים בזיהוי ביומטרי (WebAuthn).');
+    return;
+  }
+  try{
+    const challenge = new Uint8Array(32);
+    crypto.getRandomValues(challenge);
+    const userIdBytes = new TextEncoder().encode(String(STATE.authUser.uid || STATE.authUser.email || 'user'));
+    const rpId = (typeof location !== 'undefined' && location.hostname && location.hostname !== 'localhost') ? location.hostname : undefined;
+    const publicKey = {
+      challenge,
+      rp: { name: STATE.synagogueName || 'שיבוץ עליות לתורה', ...(rpId ? { id: rpId } : {}) },
+      user: {
+        id: userIdBytes,
+        name: STATE.authUser.email || STATE.authUser.displayName || 'user',
+        displayName: STATE.authUser.displayName || STATE.authUser.email || 'משתמש'
+      },
+      pubKeyCredParams: [
+        { type: 'public-key', alg: -7 },   // ES256 (Android / iOS / Touch ID / Face ID)
+        { type: 'public-key', alg: -257 }  // RS256 (Windows Hello)
+      ],
+      authenticatorSelection: {
+        authenticatorAttachment: 'platform',
+        userVerification: 'required',
+        residentKey: 'preferred'
+      },
+      timeout: 60000
+    };
+    const cred = await navigator.credentials.create({ publicKey });
+    if(!cred || !cred.rawId) throw new Error('לא התקבל אישור מהחיישן הביומטרי');
+    const credId = uint8ArrayToBase64(new Uint8Array(cred.rawId));
+    const profile = {
+      credId,
+      authUser: STATE.authUser,
+      shulId: STATE.shulId,
+      synagogueName: STATE.synagogueName,
+      savedAt: new Date().toISOString()
+    };
+    localStorage.setItem(LS_PREFIX + 'biometricProfile', JSON.stringify(profile));
+    render();
+    notice('🫆 כניסה בטביעת אצבע / זיהוי פנים הופעלה בהצלחה במכשיר זה! בפעם הבאה תוכל להיכנס בנגיעה אחת.');
+  }catch(e){
+    notice('הפעלת הזיהוי הביומטרי לא הושלמה. ודא שמוגדרת במכשיר נעילת מסך עם טביעת אצבע או זיהוי פנים.');
+  }
+}
+async function authenticateWithBiometric(showInlineAlert){
+  const prof = getStoredBiometricProfile();
+  const alertFn = typeof showInlineAlert === 'function' ? showInlineAlert : (m)=>notice(m);
+  if(!prof){
+    alertFn('כדי להיכנס עם טביעת אצבע או זיהוי פנים במכשיר זה, התחבר פעם אחת עם Google או אימייל ולחץ בראש האתר על "🫆 הפעל טביעת אצבע / זיהוי פנים".', 'error');
+    return;
+  }
+  if(typeof window === 'undefined' || !window.PublicKeyCredential || !navigator.credentials){
+    alertFn('הדפדפן הנוכחי אינו תומך בכניסה ביומטרית.', 'error');
+    return;
+  }
+  try{
+    const challenge = new Uint8Array(32);
+    crypto.getRandomValues(challenge);
+    const assertion = await navigator.credentials.get({
+      publicKey: {
+        challenge,
+        allowCredentials: [{
+          type: 'public-key',
+          id: base64ToUint8Array(prof.credId),
+          transports: ['internal']
+        }],
+        userVerification: 'required',
+        timeout: 60000
+      }
+    });
+    if(!assertion) throw new Error('אימות ביומטרי בוטל');
+    STATE.shulId = prof.shulId || prof.authUser.shulId || 'NETZACH';
+    STATE.synagogueName = prof.synagogueName || prof.authUser.synagogueName || 'בית כנסת נצח בנים';
+    STATE.authUser = prof.authUser;
+    await Store.set('shulId', STATE.shulId);
+    await Store.set('synagogueName', STATE.synagogueName);
+    await Store.set('authUser', JSON.stringify(STATE.authUser));
+    STATE.authModal = null;
+    if(await ensureFirebaseLoaded()){
+      await subscribeToCloudShul(STATE.shulId);
+    }
+    render();
+  }catch(e){
+    alertFn('האימות הביומטרי בוטל או לא זוהה. ניתן לנסות שוב או להתחבר עם Google / אימייל.', 'error');
+  }
+}
+
 async function handleLogout(){
   if(activeShulUnsubscribe){
     try{ activeShulUnsubscribe(); }catch(e){}
@@ -4686,8 +4819,16 @@ function renderAuthModal(isFullPageGate){
     }
 
     if(mode === 'login'){
+      const savedBio = getStoredBiometricProfile();
+      const bioLabel = savedBio && savedBio.authUser && savedBio.authUser.displayName
+        ? `כניסה בטביעת אצבע / זיהוי פנים (${escHtml(savedBio.authUser.displayName)})`
+        : `כניסה בטביעת אצבע / זיהוי פנים`;
       return `
         <div id="authInlineAlert" class="auth-inline-alert"></div>
+        <button type="button" class="btn-biometric" id="authBiometricBtn">
+          <span style="font-size:19px;line-height:1;">🫆</span>
+          <span>${bioLabel}</span>
+        </button>
         ${googleBtnHtml}
         <div class="field">
           <label>כתובת אימייל</label>
@@ -5005,6 +5146,11 @@ function renderAuthModal(isFullPageGate){
       STATE.authModal = null;
       await subscribeToCloudShul(code);
       render();
+    };
+
+    const bioBtn = backdrop.querySelector('#authBiometricBtn');
+    if(bioBtn) bioBtn.onclick = async ()=>{
+      await authenticateWithBiometric(showInlineAlert);
     };
 
     const googleBtn = backdrop.querySelector('#authGoogleBtn');
@@ -5442,6 +5588,9 @@ const EXACT_EN_MAP = {
   "⚖️ תור והוגנות": "⚖️ Queue & Fairness",
   "⚙️ הגדרות ופרשות": "⚙️ Settings & Parashot",
   "🤝 שיתוף חשבון": "🤝 Share Account",
+  "🫆 הפעל טביעת אצבע / זיהוי פנים": "🫆 Enable Fingerprint / Face ID",
+  "🫆 ביומטרי פעיל ✓": "🫆 Biometric Active ✓",
+  "כניסה בטביעת אצבע / זיהוי פנים": "Sign In with Fingerprint / Face ID",
   "התנתק": "Log Out",
   "📲 התקן כאפליקציה": "📲 Install App",
   "🔐 התחברות / הרשמה": "🔐 Sign In / Sign Up",
