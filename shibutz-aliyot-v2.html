@@ -1183,6 +1183,108 @@ function getPreviousAssignmentForParasha(name){
   return matches.length ? matches[0] : null;
 }
 
+// ---------- Father's Name Extraction, Normalization & Print Formatter ----------
+// Extracts an embedded father's name when a congregant name was typed as "<פרטי> בן <שם האב> <משפחה>"
+// (e.g. "יוסי בן שלמה כהן" -> { name: "יוסי כהן", fatherName: "שלמה" },
+//  "נעם בן אסף בן אהרון" -> { name: "נעם בן אהרון", fatherName: "אסף" },
+//  "רחמים בן סעיד עובדיה דקל" -> { name: "רחמים דקל", fatherName: "סעיד עובדיה" },
+//  while preserving 3-word surnames like "אבטליון בן אהרון" or "אבנר בן טוב" intact).
+function splitEmbeddedFatherName(rawName, existingFather){
+  const clean = String(rawName || '').trim().replace(/\s+/g, ' ');
+  const cleanFather = String(existingFather || '').trim().replace(/\s+/g, ' ');
+  if(!clean) return { name: '', fatherName: cleanFather };
+  const tokens = clean.split(' ');
+  const firstBenIdx = tokens.indexOf('בן', 1);
+  if(tokens.length >= 4 && firstBenIdx >= 1){
+    // Check if the last two tokens are a "בן <משפחה>" surname (e.g. "נעם בן אסף בן אהרון", "אבנר בן ישככר בן טוב")
+    const secondBenIdx = tokens.indexOf('בן', firstBenIdx + 1);
+    if(secondBenIdx !== -1 && secondBenIdx > firstBenIdx + 1 && secondBenIdx === tokens.length - 2){
+      const first = tokens.slice(0, firstBenIdx).join(' ');
+      const extractedFather = tokens.slice(firstBenIdx + 1, secondBenIdx).join(' ');
+      const last = tokens.slice(secondBenIdx).join(' ');
+      return { name: `${first} ${last}`, fatherName: cleanFather || extractedFather };
+    }
+    if(firstBenIdx <= tokens.length - 3){
+      const first = tokens.slice(0, firstBenIdx).join(' ');
+      const last = tokens[tokens.length - 1];
+      const extractedFather = tokens.slice(firstBenIdx + 1, tokens.length - 1).join(' ');
+      if(extractedFather){
+        return { name: `${first} ${last}`, fatherName: cleanFather || extractedFather };
+      }
+    }
+  }
+  return { name: clean, fatherName: cleanFather };
+}
+
+// Formats a congregant's name specifically for the synagogue podium Print Sheet:
+// e.g. name="יוסי כהן", fatherName="שלמה" -> "יוסי בן שלמה כהן"
+// Nowhere else in the app is fatherName inserted into the display name.
+function formatPersonPrintName(person){
+  if(!person) return '— לא שובץ —';
+  const baseName = String(person.name || '').trim().replace(/\s+/g, ' ');
+  if(person.isGuest || person.isDeleted) return baseName;
+  const father = String(person.fatherName || '').trim().replace(/\s+/g, ' ');
+  if(!father) return baseName;
+  if(baseName.includes(` בן ${father}`)) return baseName;
+  const tokens = baseName.split(' ');
+  if(tokens.length >= 2){
+    return `${tokens[0]} בן ${father} ${tokens.slice(1).join(' ')}`;
+  }
+  return `${baseName} בן ${father}`;
+}
+
+// Normalizes all congregants in a data object (separating any embedded "בן <שם האב>" into
+// c.fatherName and restoring c.name to the short name), and deduplicates if two records ever
+// ended up with the same normalized name, remapping weeklyLog and draft references seamlessly.
+function normalizeCongregantsData(target){
+  if(!target || !Array.isArray(target.congregants)) return false;
+  let changed = false;
+  for(const c of target.congregants){
+    if(!c || typeof c !== 'object') continue;
+    const { name, fatherName } = splitEmbeddedFatherName(c.name, c.fatherName);
+    if(c.name !== name){ c.name = name; changed = true; }
+    if(fatherName && c.fatherName !== fatherName){ c.fatherName = fatherName; changed = true; }
+  }
+  // Deduplicate any congregants that share the exact same normalized name
+  const byName = new Map();
+  const idRemap = {};
+  const deduped = [];
+  for(const c of target.congregants){
+    if(!c || !c.name) continue;
+    const key = c.name.trim();
+    if(byName.has(key)){
+      const primary = byName.get(key);
+      idRemap[c.id] = primary.id;
+      if(c.fatherName && !primary.fatherName) primary.fatherName = c.fatherName;
+      if(c.phone && !primary.phone) primary.phone = c.phone;
+      if(c.tribe && c.tribe !== 'israel' && (!primary.tribe || primary.tribe === 'israel')) primary.tribe = c.tribe;
+      if(c.baseTotal && (!primary.baseTotal || c.baseTotal > primary.baseTotal)) primary.baseTotal = c.baseTotal;
+      changed = true;
+    } else {
+      byName.set(key, c);
+      deduped.push(c);
+    }
+  }
+  if(Object.keys(idRemap).length > 0){
+    target.congregants = deduped;
+    if(Array.isArray(target.weeklyLog)){
+      for(const w of target.weeklyLog){
+        if(w && w.assign){
+          for(const k of Object.keys(w.assign)){
+            if(idRemap[w.assign[k]]) w.assign[k] = idRemap[w.assign[k]];
+          }
+        }
+      }
+    }
+    if(target.current && target.current.assign){
+      for(const k of Object.keys(target.current.assign)){
+        if(idRemap[target.current.assign[k]]) target.current.assign[k] = idRemap[target.current.assign[k]];
+      }
+    }
+  }
+  return changed;
+}
+
 // ---------- storage helpers ----------
 async function loadAll(){
   let needSeed = false;
@@ -1213,6 +1315,15 @@ async function loadAll(){
     const cur = await Store.get('current');
     STATE.current = cur ? JSON.parse(cur.value) : null;
   }catch(e){ STATE.current = null; }
+
+  // Normalize any embedded "בן <שם האב>" in congregant names on startup
+  if(normalizeCongregantsData(STATE)){
+    try{
+      await Store.set('congregants', JSON.stringify(STATE.congregants));
+      await Store.set('weeklyLog', JSON.stringify(STATE.weeklyLog));
+      await Store.set('current', JSON.stringify(STATE.current));
+    }catch(e){}
+  }
 
   try{
     const ms = await Store.get('matchSettings');
@@ -1339,6 +1450,7 @@ function importBackup(data){
   STATE.congregants = data.congregants;
   STATE.weeklyLog = data.weeklyLog;
   STATE.parashot = data.parashot || {};
+  normalizeCongregantsData(STATE);
   if(data.matchSettings && typeof data.matchSettings === 'object'){
     const lo = Math.max(10, Math.min(100, parseInt(data.matchSettings.lower, 10) || 65));
     const hi = Math.max(lo + 5, Math.min(300, parseInt(data.matchSettings.upper, 10) || 130));
@@ -1386,8 +1498,9 @@ function parseCongregantsCsv(text){
   let skipped = 0;
   for(const line of lines){
     const cols = parseCsvLine(line);
-    const name = (cols[0]||'').trim();
-    if(!name){ skipped++; continue; }
+    const rawName = (cols[0]||'').trim();
+    if(!rawName){ skipped++; continue; }
+    const { name, fatherName } = splitEmbeddedFatherName(rawName, '');
     const levelRaw = (cols[1]||'').trim();
     const phone = (cols[2]||'').trim();
     const tribeRaw = (cols[3]||'').trim();
@@ -1395,9 +1508,9 @@ function parseCongregantsCsv(text){
     const unrestricted = /^(חזק|strong)$/i.test(levelRaw);
     const parsedLvl = parseInt(levelRaw, 10);
     const level = unrestricted ? 100 : Math.max(3, (isNaN(parsedLvl) || parsedLvl <= 0) ? 20 : parsedLvl);
-    const existing = STATE.congregants.find(c=>c.name===name);
-    if(existing) toUpdate.push({existing, level, unrestricted, phone, tribe});
-    else toAdd.push({name, level, unrestricted, phone, tribe: tribe || 'israel'});
+    const existing = STATE.congregants.find(c=>c.name===name || c.name===rawName);
+    if(existing) toUpdate.push({existing, level, unrestricted, phone, tribe, fatherName});
+    else toAdd.push({name, fatherName, level, unrestricted, phone, tribe: tribe || 'israel'});
   }
   return {toAdd, toUpdate, skipped};
 }
@@ -1407,9 +1520,10 @@ function applyCongregantsCsv(parsed){
     u.existing.unrestricted = u.unrestricted;
     if(u.phone) u.existing.phone = u.phone;
     if(u.tribe) u.existing.tribe = u.tribe;
+    if(u.fatherName && !u.existing.fatherName) u.existing.fatherName = u.fatherName;
   }
   for(const a of parsed.toAdd){
-    STATE.congregants.push({ id:'c'+Math.random().toString(36).slice(2,9), name:a.name, level:a.level, baseTotal:0, unrestricted:a.unrestricted, phone:a.phone, tribe:a.tribe||'israel' });
+    STATE.congregants.push({ id:'c'+Math.random().toString(36).slice(2,9), name:a.name, fatherName:a.fatherName||'', level:a.level, baseTotal:0, unrestricted:a.unrestricted, phone:a.phone, tribe:a.tribe||'israel' });
   }
   saveCongregants();
 }
@@ -1504,29 +1618,29 @@ function seedData(){
   // real roster - people marked unrestricted:true are strong readers with no real ceiling;
   // "level" for them is just a display placeholder, not used for matching (see fits()).
   const congregants = [
-    {id:'c1', name:"יצחק עוקב", level:25, baseTotal:0, unrestricted:false},
-    {id:'c2', name:"נריה כתר", level:100, baseTotal:0, unrestricted:true},
-    {id:'c3', name:"אבטליון בן אהרון", level:10, baseTotal:0, unrestricted:false},
-    {id:'c4', name:"אסף בן אהרון", level:20, baseTotal:0, unrestricted:false},
-    {id:'c5', name:"נעם בן אהרון", level:18, baseTotal:0, unrestricted:false},
-    {id:'c6', name:"שלום עמית", level:20, baseTotal:0, unrestricted:false},
-    {id:'c7', name:"אפרים עפגיון", level:20, baseTotal:0, unrestricted:false},
-    {id:'c8', name:"שלמה עמר", level:15, baseTotal:0, unrestricted:false},
-    {id:'c9', name:"אמיר אושרי", level:25, baseTotal:0, unrestricted:false},
-    {id:'c10', name:"רצון רדיע", level:25, baseTotal:0, unrestricted:false},
-    {id:'c11', name:"צוריאל מליחי", level:20, baseTotal:0, unrestricted:false},
-    {id:'c12', name:"דביר עמית", level:100, baseTotal:0, unrestricted:true},
-    {id:'c13', name:"עדי קהלני", level:20, baseTotal:0, unrestricted:false},
-    {id:'c14', name:"נועם אהרוני", level:16, baseTotal:0, unrestricted:false},
-    {id:'c15', name:"רן עקאל", level:25, baseTotal:0, unrestricted:false},
-    {id:'c16', name:"אבנר בן טוב", level:15, baseTotal:0, unrestricted:false},
-    {id:'c17', name:"בצלאל", level:100, baseTotal:0, unrestricted:true},
-    {id:'c18', name:"דני חרבי", level:100, baseTotal:0, unrestricted:true},
-    {id:'c19', name:"יגאל ירימי", level:25, baseTotal:0, unrestricted:false},
-    {id:'c20', name:"רחמים דקל", level:25, baseTotal:0, unrestricted:false},
-    {id:'c21', name:"ציון עקאל", level:13, baseTotal:0, unrestricted:false},
-    {id:'c22', name:"יחיאל סהר", level:20, baseTotal:0, unrestricted:false},
-    {id:'c23', name:"חיים עפגין", level:100, baseTotal:0, unrestricted:true}
+    {id:'c1', name:"יצחק עוקב", fatherName:"שמריה", level:25, baseTotal:0, unrestricted:false},
+    {id:'c2', name:"נריה כתר", fatherName:"חיים", level:100, baseTotal:0, unrestricted:true},
+    {id:'c3', name:"אבטליון בן אהרון", fatherName:"", level:10, baseTotal:0, unrestricted:false},
+    {id:'c4', name:"אסף בן אהרון", fatherName:"אבטליון", level:20, baseTotal:0, unrestricted:false},
+    {id:'c5', name:"נעם בן אהרון", fatherName:"אסף", level:18, baseTotal:0, unrestricted:false},
+    {id:'c6', name:"שלום עמית", fatherName:"עובדיה", level:20, baseTotal:0, unrestricted:false},
+    {id:'c7', name:"אפרים עפגיון", fatherName:"יוסף", level:20, baseTotal:0, unrestricted:false},
+    {id:'c8', name:"שלמה עמר", fatherName:"סאלם", level:15, baseTotal:0, unrestricted:false},
+    {id:'c9', name:"אמיר אושרי", fatherName:"אבידן", level:25, baseTotal:0, unrestricted:false},
+    {id:'c10', name:"רצון רדיע", fatherName:"סעדיה", level:25, baseTotal:0, unrestricted:false},
+    {id:'c11', name:"צוריאל מליחי", fatherName:"חיים", level:20, baseTotal:0, unrestricted:false},
+    {id:'c12', name:"דביר עמית", fatherName:"שלום", level:100, baseTotal:0, unrestricted:true},
+    {id:'c13', name:"עדי קהלני", fatherName:"זכריה", level:20, baseTotal:0, unrestricted:false},
+    {id:'c14', name:"נועם אהרוני", fatherName:"עזרא", level:16, baseTotal:0, unrestricted:false},
+    {id:'c15', name:"רן עקאל", fatherName:"ציון", level:25, baseTotal:0, unrestricted:false},
+    {id:'c16', name:"אבנר בן טוב", fatherName:"ישככר", level:15, baseTotal:0, unrestricted:false},
+    {id:'c17', name:"בצלאל", fatherName:"שלמה", level:100, baseTotal:0, unrestricted:true},
+    {id:'c18', name:"דני חרבי", fatherName:"סאלם", level:100, baseTotal:0, unrestricted:true},
+    {id:'c19', name:"יגאל ירימי", fatherName:"יהודה", level:25, baseTotal:0, unrestricted:false},
+    {id:'c20', name:"רחמים דקל", fatherName:"סעיד עובדיה", level:25, baseTotal:0, unrestricted:false},
+    {id:'c21', name:"ציון עקאל", fatherName:"חיים", level:13, baseTotal:0, unrestricted:false},
+    {id:'c22', name:"יחיאל סהר", fatherName:"שמעון", level:20, baseTotal:0, unrestricted:false},
+    {id:'c23', name:"חיים עפגין", fatherName:"אברהם", level:100, baseTotal:0, unrestricted:true}
   ];
   // clean slate - no fabricated history, since this is the real roster
   const weeklyLog = [];
@@ -2622,7 +2736,7 @@ async function printWeek(parashaName, dateISO, assignObj){
           <div style="width:38px;height:38px;border-radius:50%;background:${sealBg};color:#FFF;display:flex;align-items:center;justify-content:center;font-family:'Frank Ruhl Libre','Assistant',serif;font-weight:900;font-size:20px;flex-shrink:0;-webkit-print-color-adjust:exact;print-color-adjust:exact;">${sealLetters[i-1]}</div>
           <div style="font-size:20px;font-weight:800;color:#59607A;">עולה ${ALIYAH_NAMES[i-1]}</div>
         </div>
-        <div style="font-size:26px;font-weight:900;color:#1D2742;">${person ? escHtml(person.name) : '— לא שובץ —'}</div>
+        <div style="font-size:26px;font-weight:900;color:#1D2742;">${person ? escHtml(formatPersonPrintName(person)) : '— לא שובץ —'}</div>
       </div>`);
   }
   const hebrewDate = await getHebrewDateString(dateISO);
@@ -3321,7 +3435,7 @@ function renderPeopleTab(){
 
   const targetAbsenceParasha = getTargetParashaForAbsence();
   const query = (STATE.peopleSearch||'').trim();
-  let filtered = query ? rowsWithStats.filter(r=>r.c.name.includes(query)) : rowsWithStats;
+  let filtered = query ? rowsWithStats.filter(r=>r.c.name.includes(query) || (r.c.fatherName && r.c.fatherName.includes(query))) : rowsWithStats;
   if(STATE.peopleFilter==='paused') filtered = filtered.filter(r=>r.c.paused);
   else if(STATE.peopleFilter==='absent') filtered = filtered.filter(r=>isAbsentForParasha(r.c, targetAbsenceParasha));
   else if(STATE.peopleFilter==='strong') filtered = filtered.filter(r=>r.c.unrestricted);
@@ -3373,7 +3487,7 @@ function renderPeopleTab(){
     ${filtered.length===0 ? `<div class="empty-state"><div class="big">${rowsWithStats.length===0?'אין עדיין מתפללים':'אין מתפללים שתואמים את הסינון'}</div>${rowsWithStats.length===0?'הוסף מתפלל כדי להתחיל':''}</div>` : `
     <div class="people-table-wrap">
     <table style="margin-top:10px;">
-      <tr><th>שם</th><th>שבט / מעמד</th><th>טווח פסוקים מקסימלי</th><th>סה"כ עליות</th><th>עלייה אחרונה</th><th></th></tr>
+      <tr><th>שם</th><th>שם האב</th><th>שבט / מעמד</th><th>טווח פסוקים מקסימלי</th><th>סה"כ עליות</th><th>עלייה אחרונה</th><th></th></tr>
       ${filtered.map(({c, stats})=>{
         const trb = getPersonTribe(c);
         const trbBtnLabel = trb==='kohen' ? '🖐️ כהן' : trb==='levi' ? '🏺 לוי' : 'ישראל';
@@ -3382,6 +3496,7 @@ function renderPeopleTab(){
         return `
         <tr style="${(c.paused||isAbs)?'opacity:0.6;':''}">
           <td class="name-cell">${escHtml(c.name)}${tribeBadgeHtml(c)}${c.paused?` <span class="pill pill-warn">מושהה</span>`:''}${isAbs?` <span class="pill pill-gold">🏖️ נעדר השבת</span>`:''}${c.phone?` <span class="mini" title="טלפון שמור: ${escHtml(c.phone)}">📱</span>`:''}</td>
+          <td class="mini">${c.fatherName ? `בן ${escHtml(c.fatherName)}` : '—'}</td>
           <td><button type="button" class="pill ${trbBtnCls}" data-tribe-cycle="${c.id}" title="לחץ להחלפה בין ישראל / כהן / לוי" style="cursor:pointer;border:1px solid var(--line);font-family:inherit;">${trbBtnLabel} ⟳</button></td>
           <td>${c.unrestricted ? `<span class="pill pill-good">קורא חזק</span>` : `<span class="pill pill-gold">עד ${c.level}</span>`}</td>
           <td><span class="pill pill-muted">${stats.total}</span>${imbalanceFlagFor(c, stats, avgNormal, normalTotals.length)}</td>
@@ -3405,7 +3520,7 @@ function renderPeopleTab(){
         return `
         <div class="person-card ${(c.paused||isAbs)?'paused':''}">
           <div class="pc-top">
-            <div class="pc-name">${escHtml(c.name)}${tribeBadgeHtml(c)}${c.paused?` <span class="pill pill-warn">מושהה</span>`:''}${isAbs?` <span class="pill pill-gold">🏖️ נעדר השבת</span>`:''}${c.phone?` <span class="mini" title="טלפון שמור: ${escHtml(c.phone)}">📱</span>`:''}</div>
+            <div class="pc-name">${escHtml(c.name)}${c.fatherName?` <span class="pill pill-muted">בן ${escHtml(c.fatherName)}</span>`:''}${tribeBadgeHtml(c)}${c.paused?` <span class="pill pill-warn">מושהה</span>`:''}${isAbs?` <span class="pill pill-gold">🏖️ נעדר השבת</span>`:''}${c.phone?` <span class="mini" title="טלפון שמור: ${escHtml(c.phone)}">📱</span>`:''}</div>
             ${c.unrestricted ? `<span class="pill pill-good">קורא חזק</span>` : `<span class="pill pill-gold">עד ${c.level}</span>`}
           </div>
           <div class="pc-stats"><span class="pill pill-muted">${stats.total} עליות</span>${imbalanceFlagFor(c, stats, avgNormal, normalTotals.length)}<br>${lastReadCellFor(c, stats)}</div>
@@ -3503,13 +3618,17 @@ function renderPeopleTab(){
 
 function renderCongregantModal(){
   const isNew = STATE.editingCongregant==='new';
-  const person = isNew ? {name:'',level:20,baseTotal:0,unrestricted:false,phone:'',tribe:'israel'} : STATE.congregants.find(c=>c.id===STATE.editingCongregant);
+  const person = isNew ? {name:'',fatherName:'',level:20,baseTotal:0,unrestricted:false,phone:'',tribe:'israel'} : STATE.congregants.find(c=>c.id===STATE.editingCongregant);
   const currentTribe = getPersonTribe(person);
   const backdrop = el(`<div class="modal-backdrop"></div>`);
   backdrop.innerHTML = `
     <div class="modal">
       <h3>${isNew?'הוספת מתפלל':'עריכת מתפלל'}</h3>
       <div class="field"><label>שם מלא</label><input type="text" id="f-name" value="${escHtml(person.name)}"></div>
+      <div class="field">
+        <label>שם האב (יוצג בפורמט ההדפסה בלבד)</label>
+        <input type="text" id="f-father" value="${escHtml(person.fatherName||'')}" placeholder="הזן את שם האב">
+      </div>
       <div class="field">
         <label>שבט / מעמד הלכתי</label>
         <input type="hidden" id="f-tribe" value="${currentTribe}">
@@ -3578,7 +3697,9 @@ function renderCongregantModal(){
     };
     backdrop.querySelector('#cancelModal').onclick = ()=>{ STATE.editingCongregant=null; render(); };
     backdrop.querySelector('#saveModal').onclick = ()=>{
-      const name = document.getElementById('f-name').value.trim();
+      const rawName = document.getElementById('f-name').value.trim();
+      const rawFather = (document.getElementById('f-father') && document.getElementById('f-father').value.trim()) || '';
+      const { name, fatherName } = splitEmbeddedFatherName(rawName, rawFather);
       const unrestricted = document.getElementById('f-unrestricted').checked;
       const parsedLvl = parseInt(document.getElementById('f-level').value, 10);
       const level = unrestricted ? 100 : Math.max(3, (isNaN(parsedLvl) || parsedLvl <= 0) ? 20 : parsedLvl);
@@ -3588,10 +3709,10 @@ function renderCongregantModal(){
       if(!name){ notice('יש להזין שם'); return; }
       if(isNew){
         const newId = 'c'+Math.random().toString(36).slice(2,9);
-        STATE.congregants.push({ id:newId, name, level, baseTotal:0, unrestricted, phone, tribe });
+        STATE.congregants.push({ id:newId, name, fatherName, level, baseTotal:0, unrestricted, phone, tribe });
       }else{
         const p = STATE.congregants.find(c=>c.id===STATE.editingCongregant);
-        p.name=name; p.level=level; p.unrestricted=unrestricted; p.phone=phone; p.tribe=tribe;
+        p.name=name; p.fatherName=fatherName; p.level=level; p.unrestricted=unrestricted; p.phone=phone; p.tribe=tribe;
       }
       saveCongregants();
       STATE.editingCongregant=null;
@@ -4482,6 +4603,7 @@ async function applyShulSnapshotToState(data){
     if('current' in data) STATE.current = data.current;
     if(data.matchSettings && typeof data.matchSettings === 'object') STATE.matchSettings = data.matchSettings;
     if('whatsappTemplate' in data) STATE.whatsappTemplate = data.whatsappTemplate;
+    normalizeCongregantsData(STATE);
     invalidateStatsCache();
     await Store.set('shulId', STATE.shulId);
     await Store.set('synagogueName', STATE.synagogueName);
@@ -4531,15 +4653,26 @@ function mergeLocalIntoRemoteOnFirstConnect(remoteData){
   let didEnrich = false;
   const rCongs = Array.isArray(remoteData.congregants) ? JSON.parse(JSON.stringify(remoteData.congregants)) : [];
   const rLog = Array.isArray(remoteData.weeklyLog) ? JSON.parse(JSON.stringify(remoteData.weeklyLog)) : [];
+  let mergedCurrent = remoteData.current ? JSON.parse(JSON.stringify(remoteData.current)) : null;
 
-  // 1. Merge congregant fields (phone, tribe, paused) and any locally added congregants
+  // Normalize any embedded "בן <שם האב>" in remote congregants first
+  if(normalizeCongregantsData({ congregants: rCongs, weeklyLog: rLog, current: mergedCurrent })){
+    didEnrich = true;
+  }
+
+  // 1. Merge congregant fields (fatherName, phone, tribe, paused) and any locally added congregants
   for(const locC of (STATE.congregants || [])){
-    const match = rCongs.find(rc => rc.id === locC.id || rc.name === locC.name);
+    const locNorm = splitEmbeddedFatherName(locC.name, locC.fatherName);
+    const match = rCongs.find(rc => rc.id === locC.id || rc.name === locNorm.name || rc.name === locC.name);
     if(match){
+      if(locNorm.fatherName && !match.fatherName){ match.fatherName = locNorm.fatherName; didEnrich = true; }
       if(locC.phone && !match.phone){ match.phone = locC.phone; didEnrich = true; }
       if(locC.tribe && locC.tribe !== 'israel' && (!match.tribe || match.tribe === 'israel')){ match.tribe = locC.tribe; didEnrich = true; }
     } else if(remoteData.shulId === 'NETZACH' || !remoteData.shulId){
-      rCongs.push(JSON.parse(JSON.stringify(locC)));
+      const copyC = JSON.parse(JSON.stringify(locC));
+      copyC.name = locNorm.name;
+      if(locNorm.fatherName) copyC.fatherName = locNorm.fatherName;
+      rCongs.push(copyC);
       didEnrich = true;
     }
   }
@@ -4554,20 +4687,22 @@ function mergeLocalIntoRemoteOnFirstConnect(remoteData){
   }
 
   // 3. Preserve open draft if cloud has none
-  let mergedCurrent = remoteData.current;
   if(!mergedCurrent && STATE.current){
     mergedCurrent = JSON.parse(JSON.stringify(STATE.current));
     didEnrich = true;
   }
 
+  const mergedObj = {
+    ...remoteData,
+    congregants: rCongs,
+    weeklyLog: rLog,
+    current: mergedCurrent
+  };
+  if(normalizeCongregantsData(mergedObj)) didEnrich = true;
+  mergedObj.updatedAt = didEnrich ? new Date().toISOString() : remoteData.updatedAt;
+
   return {
-    merged: {
-      ...remoteData,
-      congregants: rCongs,
-      weeklyLog: rLog,
-      current: mergedCurrent,
-      updatedAt: didEnrich ? new Date().toISOString() : remoteData.updatedAt
-    },
+    merged: mergedObj,
     didEnrich
   };
 }
@@ -4595,7 +4730,12 @@ async function subscribeToCloudShul(shulId){
         }
       } else {
         hasPerformedInitialCloudMerge = true;
-        await applyShulSnapshotToState(remoteData);
+        const normalizedCopy = JSON.parse(JSON.stringify(remoteData));
+        const didNormalize = normalizeCongregantsData(normalizedCopy);
+        await applyShulSnapshotToState(normalizedCopy);
+        if(didNormalize){
+          await fbModules.setDoc(shulRef, buildCurrentShulPayload(), { merge: true });
+        }
       }
     } else {
       hasPerformedInitialCloudMerge = true;
@@ -5640,6 +5780,8 @@ const EXACT_EN_MAP = {
   "קוראים חזקים בלבד": "Strong Readers Only",
   "מושהים בלבד": "Paused Only",
   "שם": "Name",
+  "שם האב": "Father's Name",
+  "שם האב (יוצג בפורמט ההדפסה בלבד)": "Father's Name (Shown on Print Sheet Only)",
   "שבט / מעמד": "Tribe / Status",
   "טווח פסוקים מקסימלי": "Max Verse Capacity",
   "סה\"כ עליות": "Total Aliyot",
@@ -5731,6 +5873,7 @@ const EXACT_EN_MAP = {
 const PLACEHOLDER_EN_MAP = {
   "הזן את שם בית הכנסת": "Enter synagogue name",
   "הזן שם מלא": "Enter full name",
+  "הזן את שם האב": "Enter father's name",
   "הזן קוד שיתוף": "Enter share code",
   "הזן שם פרשה או תאריך": "Enter parasha or date",
   "חיפוש לפי שם": "Search by name",

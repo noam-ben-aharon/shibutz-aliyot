@@ -637,6 +637,28 @@ console.log('\\n--- 12. Kohen / Levi Halachic Rules ("נתפרדה החבילה"
     mergeRes.merged.weeklyLog[0].id === 'w_father_1' &&
     mergeRes.merged.congregants[0].phone === '050-9998888' &&
     mergeRes.merged.congregants[0].tribe === 'kohen');
+
+  // 12i. Father's name separation, deduplication, and print-only formatting
+  const sp1 = splitEmbeddedFatherName('יוסי בן שלמה כהן', '');
+  const sp2 = splitEmbeddedFatherName('נעם בן אסף בן אהרון', '');
+  const sp3 = splitEmbeddedFatherName('אבטליון בן אהרון', '');
+  const pr1 = formatPersonPrintName({ name: sp1.name, fatherName: sp1.fatherName });
+  const pr2 = formatPersonPrintName({ name: sp2.name, fatherName: sp2.fatherName });
+  const dupTarget = {
+    congregants: [
+      { id: 'c_primary', name: 'יוסי כהן', level: 20 },
+      { id: 'c_dup', name: 'יוסי בן שלמה כהן', level: 20 }
+    ],
+    weeklyLog: [{ id: 'w1', date: '2026-11-14', parasha: 'תולדות', assign: { 1: 'c_dup' } }],
+    current: null
+  };
+  normalizeCongregantsData(dupTarget);
+  check('12i. Embedded father name is extracted to fatherName, deduplicated without breaking weeklyLog IDs, and shown in full only on Print Sheet',
+    sp1.name === 'יוסי כהן' && sp1.fatherName === 'שלמה' && pr1 === 'יוסי בן שלמה כהן' &&
+    sp2.name === 'נעם בן אהרון' && sp2.fatherName === 'אסף' && pr2 === 'נעם בן אסף בן אהרון' &&
+    sp3.name === 'אבטליון בן אהרון' && sp3.fatherName === '' &&
+    dupTarget.congregants.length === 1 && dupTarget.congregants[0].fatherName === 'שלמה' &&
+    dupTarget.weeklyLog[0].assign[1] === 'c_primary');
 }
 
 console.log('\\n======================================================');
