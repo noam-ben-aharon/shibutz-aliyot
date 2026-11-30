@@ -836,7 +836,8 @@ let STATE = {
   shareModal:false,       // true when the co-gabbai share code modal is open
   cloudConfigModal:false, // true when the Firebase config setup modal is open
   cloudSyncStatus:'local', // 'local' | 'connecting' | 'online' | 'syncing' | 'error'
-  lang:'he'               // 'he' | 'en' - full UI language switcher
+  lang:'he',              // 'he' | 'en' - full UI language switcher
+  swapSourceAliyah:null   // 1..7 when user clicks "⇄ החלף מיקום" on an aliyah card
 };
 
 // ---------- Kohen / Levi / Yisrael halachic helpers ----------
@@ -2402,13 +2403,12 @@ function suggestReplacementForAliyah(aliyahNum){
   render();
 }
 
-// Centrally updates a single aliyah slot on the open draft (`STATE.current`), ensuring stale
-// `unfilledReasons`, `waSent`, and `recencyWarnings` from the previous occupant are cleared and
-// recalculated accurately for the newly selected person.
-function updateDraftSlotAssignment(aliyahNum, newCongId){
+// Helper that writes a single slot in STATE.current.assign and refreshes its warnings/waSent.
+function setSingleDraftSlot(aliyahNum, newCongId){
   if(!STATE.current) return;
   const key = String(aliyahNum);
   if(!STATE.current.assign) STATE.current.assign = {};
+  delete STATE.current.assign[aliyahNum];
   if(newCongId) STATE.current.assign[key] = newCongId;
   else delete STATE.current.assign[key];
   if(STATE.current.waSent) delete STATE.current.waSent[key];
@@ -2426,6 +2426,46 @@ function updateDraftSlotAssignment(aliyahNum, newCongId){
       }
     }
   }
+}
+
+// Swaps the assigned readers between two aliyot (`slotA` and `slotB`) in the open draft
+// (`STATE.current`), recalculating warnings for both slots in one click.
+function swapDraftAliyot(slotA, slotB){
+  if(!STATE.current || !STATE.current.assign) return;
+  const keyA = String(slotA), keyB = String(slotB);
+  if(keyA === keyB){ STATE.swapSourceAliyah = null; render(); return; }
+  const valA = STATE.current.assign[keyA] || STATE.current.assign[Number(slotA)] || '';
+  const valB = STATE.current.assign[keyB] || STATE.current.assign[Number(slotB)] || '';
+  setSingleDraftSlot(keyA, valB);
+  setSingleDraftSlot(keyB, valA);
+  STATE.swapSourceAliyah = null;
+  saveCurrent();
+  render();
+}
+
+// Centrally updates a single aliyah slot on the open draft (`STATE.current`), ensuring stale
+// `unfilledReasons`, `waSent`, and `recencyWarnings` from the previous occupant are cleared and
+// recalculated accurately for the newly selected person. If the chosen person was already
+// assigned to another aliyah this week, automatically swaps the two slots!
+function updateDraftSlotAssignment(aliyahNum, newCongId){
+  if(!STATE.current) return;
+  const key = String(aliyahNum);
+  if(!STATE.current.assign) STATE.current.assign = {};
+  const prevOccupant = STATE.current.assign[key] || STATE.current.assign[Number(aliyahNum)] || '';
+  if(newCongId && !String(newCongId).startsWith('guest:')){
+    for(let k=1;k<=7;k++){
+      const kStr = String(k);
+      if(kStr === key) continue;
+      const existing = STATE.current.assign[kStr] || STATE.current.assign[k];
+      if(existing === newCongId){
+        // Auto-swap with the slot where newCongId was previously assigned
+        setSingleDraftSlot(kStr, prevOccupant);
+        break;
+      }
+    }
+  }
+  setSingleDraftSlot(key, newCongId);
+  STATE.swapSourceAliyah = null;
   saveCurrent();
 }
 
@@ -2465,6 +2505,22 @@ function updateLogAssignment(weekId, aliyahNum, newCongId){
   const entry = STATE.weeklyLog.find(w=>w.id===weekId);
   if(!entry) return;
   const key = String(aliyahNum);
+  const prevOccupant = entry.assign[key] || entry.assign[Number(aliyahNum)] || '';
+  if(newCongId && !String(newCongId).startsWith('guest:')){
+    for(let k=1;k<=7;k++){
+      const kStr = String(k);
+      if(kStr === key) continue;
+      if((entry.assign[kStr] || entry.assign[k]) === newCongId){
+        delete entry.assign[k];
+        if(prevOccupant) entry.assign[kStr] = prevOccupant;
+        else delete entry.assign[kStr];
+        if(entry.unfilledReasons) delete entry.unfilledReasons[kStr];
+        if(entry.recencyWarnings) delete entry.recencyWarnings[kStr];
+        break;
+      }
+    }
+  }
+  delete entry.assign[Number(aliyahNum)];
   if(newCongId) entry.assign[key] = newCongId;
   else delete entry.assign[key];
   if(entry.unfilledReasons) delete entry.unfilledReasons[key];
@@ -2860,12 +2916,14 @@ function buildSmartSelectOptions(parashaName, pesukim, aliyahIdx, assignedId, as
   const bestFit = [];
   const strongClean = [];
   const recentFit = [];
+  const swapElsewhere = [];
   const outOfRange = [];
   const blocked = [];
 
   for(const c of sorted){
     const st = statsMap[c.id] || {total:0, lastEntry:null};
-    const heldElsewhere = assignedAliyahOf[c.id] && assignedAliyahOf[c.id].some(k=>k!==aliyahIdx);
+    const otherAliyahNum = assignedAliyahOf[c.id] && assignedAliyahOf[c.id].find(k=>k!==aliyahIdx);
+    const heldElsewhere = !!otherAliyahNum;
     const isIronBlocked = isRecencyBlocked(st, parashaName);
     const isRecentWarn = isRecencyWarning(st, parashaName);
     const isAbsentWeek = isAbsentForParasha(c, parashaName);
@@ -2876,7 +2934,7 @@ function buildSmartSelectOptions(parashaName, pesukim, aliyahIdx, assignedId, as
     const totalText = `${st.total} עליות`;
 
     let statusSuffix = '';
-    if(heldElsewhere) statusSuffix = ' — משובץ לעלייה אחרת';
+    if(heldElsewhere) statusSuffix = ` — ⇄ משובץ לעולה ${ALIYAH_NAMES[otherAliyahNum-1]} (בחירה תחליף מיקום)`;
     else if(c.paused) statusSuffix = ' — מושהה';
     else if(isAbsentWeek) statusSuffix = ' — 🏖️ נעדר השבת';
     else if(isIronBlocked) statusSuffix = ` — קרא בפרשת ${st.lastEntry.parasha} (שבוע שעבר)`;
@@ -2889,9 +2947,11 @@ function buildSmartSelectOptions(parashaName, pesukim, aliyahIdx, assignedId, as
     else if(!isFit) statusSuffix = pesukim > c.level ? ' — מעל הטווח' : ' — מתחת לטווח';
 
     const cleanStatus = statusSuffix.replace(/^\s*—\s*/, '');
-    const optHtml = `<option value="${c.id}" data-name="${escHtml(c.name)}" data-meta="${escHtml(capText + ' · ' + totalText)}" data-status="${escHtml(cleanStatus)}" ${assignedId===c.id?'selected':''} ${heldElsewhere?'disabled':''}>${escHtml(c.name)} (${capText} · ${totalText})${statusSuffix}</option>`;
+    const optHtml = `<option value="${c.id}" data-name="${escHtml(c.name)}" data-meta="${escHtml(capText + ' · ' + totalText)}" data-status="${escHtml(cleanStatus)}" ${assignedId===c.id?'selected':''}>${escHtml(c.name)} (${capText} · ${totalText})${statusSuffix}</option>`;
 
-    if(heldElsewhere || c.paused || isAbsentWeek || isIronBlocked || !tribeAllowed){
+    if(heldElsewhere){
+      swapElsewhere.push(optHtml);
+    } else if(c.paused || isAbsentWeek || isIronBlocked || !tribeAllowed){
       blocked.push(optHtml);
     } else if(c.unrestricted){
       if(isRecentWarn) recentFit.push(optHtml);
@@ -2907,6 +2967,7 @@ function buildSmartSelectOptions(parashaName, pesukim, aliyahIdx, assignedId, as
   const groups = [];
   if(bestFit.length) groups.push(`<optgroup label="✅ מתאימים ופנויים (לפי תור ההוגנות)">${bestFit.join('')}</optgroup>`);
   if(strongClean.length) groups.push(`<optgroup label="💪 קוראים חזקים פנויים (לפי התור)">${strongClean.join('')}</optgroup>`);
+  if(swapElsewhere.length) groups.push(`<optgroup label="⇄ משובצים השבת בעלייה אחרת (בחירה תחליף מיקום ביניהם)">${swapElsewhere.join('')}</optgroup>`);
   if(recentFit.length) groups.push(`<optgroup label="⏱ מתאימים אך קראו לפני 2 שבתות">${recentFit.join('')}</optgroup>`);
   if(outOfRange.length) groups.push(`<optgroup label="↕️ מחוץ לטווח הפסוקים של העלייה">${outOfRange.join('')}</optgroup>`);
   if(blocked.length) groups.push(`<optgroup label="⛔ חסומים השבוע (שבוע שעבר / מושהים / משובצים / כהן-לוי)">${blocked.join('')}</optgroup>`);
@@ -2973,8 +3034,11 @@ function buildWeekPanels(parashaName, assignObj, reasons, recencyWarnings, opts)
     } else {
       triggerInnerHtml = `<span class="rst-main"><span class="rst-placeholder">${isLockMode ? '— ללא נעילה —' : '— לא שובץ —'}</span></span>`;
     }
+    const isSwapSource = allowSuggest && STATE.swapSourceAliyah === i;
+    const isSwapTarget = allowSuggest && STATE.swapSourceAliyah && STATE.swapSourceAliyah !== i;
+    const panelExtraStyle = isSwapSource ? 'border:2px solid var(--gold-deep);box-shadow:0 0 0 3px rgba(194,155,86,0.28);' : '';
     html += `
-      <div class="panel" data-state="${state}">
+      <div class="panel" data-state="${state}" style="${panelExtraStyle}">
         ${isLockedSlot && !isLockMode ? `<div class="lock-badge" title="ננעל ידנית מראש">🔒 נעול מראש</div>` : ''}
         <div class="seal"><div class="heb-letter">${HEB_LETTERS[i-1]}</div></div>
         <div class="aliyah-name">עולה ${ALIYAH_NAMES[i-1]}${i===1?' <span class="mini">(כהן)</span>':i===2?' <span class="mini">(לוי)</span>':''}</div>
@@ -2991,9 +3055,12 @@ function buildWeekPanels(parashaName, assignObj, reasons, recencyWarnings, opts)
         </select>
         ${isGuest ? `<input type="text" data-guestname="${i}" placeholder="שם האורח" value="${escHtml(guestName)}" style="margin-top:6px;font-size:13px;padding:6px 8px;">` : ''}
         ${(!isLockMode && (allowSuggest || (person && !isGuest))) ? `<div class="panel-actions-row">
-          ${allowSuggest ? `<button type="button" class="btn btn-outline btn-sm btn-suggest" data-suggest="${i}" title="הצע מתפלל מתאים אחר לפי תור ההוגנות">${assignedId ? '🔄 החלף באחר' : '✨ הצע מתפלל'}</button>` : ''}
-          ${(allowSuggest && person && !isGuest && !person.isDeleted) ? `<button type="button" class="btn btn-outline btn-sm" data-markabsent="${person.id}" data-absent-aliyah="${i}" title="סמן מתפלל זה כנעדר השבת בלבד (יחזור אוטומטית בשבת הבאה) והחלף אותו במתפלל הבא בתור">🏖️ נעדר השבת</button>` : ''}
-          ${(person && !isGuest) ? (()=>{
+          ${isSwapSource ? `<button type="button" class="btn btn-ink btn-sm" data-swap-cancel="1" style="flex:1 1 100%;">✕ בטל החלפת מיקום</button>` : ''}
+          ${isSwapTarget ? `<button type="button" class="btn btn-gold btn-sm" data-swap-target="${i}" style="flex:1 1 100%;font-weight:800;">⇄ החלף לכאן (עם ${ALIYAH_NAMES[STATE.swapSourceAliyah-1]})</button>` : ''}
+          ${(!STATE.swapSourceAliyah && allowSuggest) ? `<button type="button" class="btn btn-outline btn-sm btn-suggest" data-suggest="${i}" title="הצע מתפלל מתאים אחר לפי תור ההוגנות">${assignedId ? '🔄 החלף באחר' : '✨ הצע מתפלל'}</button>` : ''}
+          ${(!STATE.swapSourceAliyah && allowSuggest && assignedId) ? `<button type="button" class="btn btn-outline btn-sm" data-swap-start="${i}" title="החלף מיקום עם עולה מעלייה אחרת">⇄ החלף מיקום</button>` : ''}
+          ${(!STATE.swapSourceAliyah && allowSuggest && person && !isGuest && !person.isDeleted) ? `<button type="button" class="btn btn-outline btn-sm" data-markabsent="${person.id}" data-absent-aliyah="${i}" title="סמן מתפלל זה כנעדר השבת בלבד (יחזור אוטומטית בשבת הבאה) והחלף אותו במתפלל הבא בתור">🏖️ נעדר השבת</button>` : ''}
+          ${(!STATE.swapSourceAliyah && person && !isGuest) ? (()=>{
             const link = whatsappLinkForPerson(person, parashaName, ALIYAH_NAMES[i-1]);
             return link
               ? `<a class="btn ${isSent ? 'btn-wa-sent' : 'btn-outline'} btn-sm" data-wasend="${i}" href="${link}" target="_blank">${isSent ? '✓ נשלח (שלח שוב)' : '📱 שלח לו'}</a>`
@@ -3147,11 +3214,24 @@ function renderAssignTab(){
         ${absentThisWeekList.map(c=>`<button type="button" class="pill pill-gold" data-unabsent="${c.id}" style="cursor:pointer;border:1px solid var(--gold);" title="לחץ להחזרת המתפלל לשבת זו">${escHtml(c.name)} ✕</button>`).join('')}
       </div>
     ` : '';
+    let swapBannerHtml = '';
+    if(STATE.swapSourceAliyah){
+      const srcId = STATE.current.assign[STATE.swapSourceAliyah] || STATE.current.assign[String(STATE.swapSourceAliyah)];
+      const srcPerson = srcId ? resolvePerson(srcId) : null;
+      const srcLabel = srcPerson ? srcPerson.name : 'ללא עולה';
+      swapBannerHtml = `
+        <div class="note" style="background:#FAF3E3;border:1.5px solid var(--gold-deep);padding:10px 14px;border-radius:10px;color:var(--ink);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <span>⇄ <b>מצב החלפת מיקום:</b> לחץ על <b>"⇄ החלף לכאן"</b> בעלייה שאיתה תרצה להחליף את <b>עולה ${ALIYAH_NAMES[STATE.swapSourceAliyah-1]} (${escHtml(srcLabel)})</b></span>
+          <button type="button" class="btn btn-outline btn-sm" data-swap-cancel="1">ביטול ✕</button>
+        </div>
+      `;
+    }
     c2.innerHTML = `<h2>שיבוץ עליות — ${STATE.current.parasha} <span class="mini">${formatDate(STATE.current.date)}</span></h2>
       <div class="progress-bar"><div class="fill" style="width:${Math.round(filled/7*100)}%;"></div></div>
       <div class="progress-label">${filled}/7 עליות שובצו</div>
       ${recentNames.length ? `<div class="note" style="color:var(--warn);">⏱ לא נשקלו השבוע (קראו לפני שבוע או פחות - כלל ברזל): ${recentNames.join(', ')}.</div>` : ''}
       ${absentBannerHtml}
+      ${swapBannerHtml}
       <div class="week-strip">${panels}</div>
       <div style="margin-top:18px;display:flex;gap:10px;flex-wrap:wrap;">
         <div><button class="btn btn-ink" id="confirmBtn">✓ אשר שיבוץ ועדכן היסטוריה</button></div>
@@ -3178,6 +3258,24 @@ function renderAssignTab(){
         btn.onclick = ()=>{
           const num = parseInt(btn.dataset.suggest, 10);
           suggestReplacementForAliyah(num);
+        };
+      });
+      c2.querySelectorAll('button[data-swap-start]').forEach(btn=>{
+        btn.onclick = ()=>{
+          STATE.swapSourceAliyah = parseInt(btn.getAttribute('data-swap-start'), 10);
+          render();
+        };
+      });
+      c2.querySelectorAll('button[data-swap-target]').forEach(btn=>{
+        btn.onclick = ()=>{
+          const targetNum = parseInt(btn.getAttribute('data-swap-target'), 10);
+          if(STATE.swapSourceAliyah) swapDraftAliyot(STATE.swapSourceAliyah, targetNum);
+        };
+      });
+      c2.querySelectorAll('button[data-swap-cancel]').forEach(btn=>{
+        btn.onclick = ()=>{
+          STATE.swapSourceAliyah = null;
+          render();
         };
       });
       c2.querySelectorAll('button[data-markabsent]').forEach(btn=>{
@@ -4471,6 +4569,7 @@ function closeAnyOpenOverlay(){
     closeRichSelectMenu();
     return true;
   }
+  if(STATE.swapSourceAliyah !== null){ STATE.swapSourceAliyah = null; render(); return true; }
   if(STATE.editingCongregant !== null){ STATE.editingCongregant = null; render(); return true; }
   if(STATE.viewingHistory !== null){ STATE.viewingHistory = null; render(); return true; }
   if(STATE.editingParasha !== null){ STATE.editingParasha = null; render(); return true; }
@@ -5760,6 +5859,8 @@ const EXACT_EN_MAP = {
   "— לא שובץ —": "— Unassigned —",
   "👤 אורח (שם מותאם)": "👤 Guest (Custom Name)",
   "🔄 החלף באחר": "🔄 Suggest Next",
+  "⇄ החלף מיקום": "⇄ Swap Slot",
+  "✕ בטל החלפת מיקום": "✕ Cancel Swap",
   "✨ הצע מתפלל": "✨ Suggest Reader",
   "📱 שלח לו": "📱 WhatsApp",
   "✓ נשלח (שלח שוב)": "✓ Sent (Send Again)",
@@ -5994,6 +6095,7 @@ function translateDomToEnglish(rootEl){
       el.label = el.label
         .replace('✅ מתאימים ופנויים (לפי תור ההוגנות)', '✅ Eligible & Matching (by Fairness Queue)')
         .replace('💪 קוראים חזקים פנויים (לפי התור)', '💪 Available Strong Readers (by Queue)')
+        .replace('⇄ משובצים השבת בעלייה אחרת (בחירה תחליף מיקום ביניהם)', '⇄ Assigned to Another Aliyah This Week (Select to Swap)')
         .replace('⏱ מתאימים אך קראו לפני 2 שבתות', '⏱ Matching (Read 2 Weeks Ago)')
         .replace('↕️ מחוץ לטווח הפסוקים של העלייה', '↕️ Outside Verse Range for This Aliyah')
         .replace('⛔ חסומים השבוע (שבוע שעבר / מושהים / משובצים / כהן-לוי)', '⛔ Unavailable This Week (Read Last Week / Paused / Assigned / Kohen-Levi)');

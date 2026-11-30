@@ -659,6 +659,21 @@ console.log('\\n--- 12. Kohen / Levi Halachic Rules ("נתפרדה החבילה"
     sp3.name === 'אבטליון בן אהרון' && sp3.fatherName === '' &&
     dupTarget.congregants.length === 1 && dupTarget.congregants[0].fatherName === 'שלמה' &&
     dupTarget.weeklyLog[0].assign[1] === 'c_primary');
+
+  // 12j. Swapping between two assigned readers (swapDraftAliyot & auto-swap on updateDraftSlotAssignment)
+  resetCleanState();
+  runAssignment('בראשית', '2026-10-10', {});
+  const init3 = STATE.current.assign[3] || STATE.current.assign['3'];
+  const init5 = STATE.current.assign[5] || STATE.current.assign['5'];
+  swapDraftAliyot(3, 5);
+  const afterBtnSwap3 = STATE.current.assign['3'];
+  const afterBtnSwap5 = STATE.current.assign['5'];
+  // Now pick afterBtnSwap3 directly in slot 5 via dropdown -> should auto-swap back!
+  updateDraftSlotAssignment(5, afterBtnSwap3);
+  check('12j. swapDraftAliyot and dropdown auto-swap cleanly exchange two readers without duplicates',
+    init3 && init5 && init3 !== init5 &&
+    afterBtnSwap3 === init5 && afterBtnSwap5 === init3 &&
+    STATE.current.assign['3'] === init3 && STATE.current.assign['5'] === init5);
 }
 
 console.log('\\n======================================================');
